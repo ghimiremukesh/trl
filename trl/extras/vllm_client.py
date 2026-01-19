@@ -12,9 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Modified from the original vLLM client implementation to fit PRM needs.
+
 import atexit
 import logging
 import time
+from types import SimpleNamespace
 from typing import Optional
 
 import torch
@@ -131,6 +134,15 @@ class VLLMClient:
             logger.info(f"Server is not up yet. Retrying in {retry_interval} seconds...")
             time.sleep(retry_interval)
 
+
+    # def to_ns(self, value):
+    #     if isinstance(value, dict):
+    #         return SimpleNamespace(**{k: self.to_ns(v) for k, v in value.items()})
+    #     if isinstance(value, list):
+    #         return [self.to_ns(v) for v in value]
+    #     return value
+
+
     def generate(
         self,
         prompts: list[str],
@@ -142,7 +154,8 @@ class VLLMClient:
         min_p: float = 0.0,
         max_tokens: int = 16,
         guided_decoding_regex: Optional[str] = None,
-    ) -> list[list[int]]:
+        generation_kwargs: Optional[dict] = None,
+    ) -> list[list]:
         """
         Generates model completions for the provided prompts.
 
@@ -183,10 +196,17 @@ class VLLMClient:
                 "min_p": min_p,
                 "max_tokens": max_tokens,
                 "guided_decoding_regex": guided_decoding_regex,
+                "generation_kwargs": generation_kwargs or {},
             },
         )
+        # import ipdb
+        # ipdb.set_trace()
         if response.status_code == 200:
-            return response.json()["completion_ids"]
+            if generation_kwargs:
+                # outputs = response.json()["prm_outputs"]
+                return response.json()["prm_outputs"]
+            else:
+                return response.json()["completion_ids"]
         else:
             raise Exception(f"Request failed: {response.status_code}, {response.text}")
 

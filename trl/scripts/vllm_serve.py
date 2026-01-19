@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Modified vllm-serve for PRM support. 
+
 import argparse
 import logging
 import os
@@ -258,6 +260,10 @@ class ScriptArguments:
             "'trace'."
         },
     )
+    trust_remote_code: bool = field(
+        default=False,
+        metadata={"help": "whether to trust remote code."},
+    )
 
 
 def llm_worker(
@@ -282,6 +288,7 @@ def llm_worker(
         enable_prefix_caching=script_args.enable_prefix_caching,
         max_model_len=script_args.max_model_len,
         worker_extension_cls="trl.scripts.vllm_serve.WeightSyncWorkerExtension",
+        trust_remote_code=script_args.trust_remote_code,  # added 
     )
 
     # Send ready signal to parent process
@@ -409,9 +416,11 @@ def main(script_args: ScriptArguments):
         min_p: float = 0.0
         max_tokens: int = 16
         guided_decoding_regex: Optional[str] = None
+        generation_kwargs: dict = field(default_factory=dict)
 
     class GenerateResponse(BaseModel):
         completion_ids: list[list[int]]
+        prm_outputs: Optional[list] = None
 
     @app.post("/generate/", response_model=GenerateResponse)
     async def generate(request: GenerateRequest):
@@ -444,16 +453,31 @@ def main(script_args: ScriptArguments):
             guided_decoding = None
 
         # Sampling parameters
-        sampling_params = SamplingParams(
-            n=request.n,
-            repetition_penalty=request.repetition_penalty,
-            temperature=request.temperature,
-            top_p=request.top_p,
-            top_k=request.top_k,
-            min_p=request.min_p,
-            max_tokens=request.max_tokens,
-            guided_decoding=guided_decoding,
-        )
+        # sampling_params = SamplingParams(
+        #     n=request.n,
+        #     repetition_penalty=request.repetition_penalty,
+        #     temperature=request.temperature,
+        #     top_p=request.top_p,
+        #     top_k=request.top_k,
+        #     min_p=request.min_p,
+        #     max_tokens=request.max_tokens,
+        #     guided_decoding=guided_decoding,
+        # )
+
+        generation_kwargs = {
+            "n": request.n,
+            "repetition_penalty": request.repetition_penalty,
+            "temperature": request.temperature,
+            "top_p": request.top_p,
+            "top_k": request.top_k,
+            "min_p": request.min_p,
+            "max_tokens": request.max_tokens,
+            "guided_decoding": guided_decoding,
+        }
+
+        generation_kwargs.update(request.generation_kwargs)
+        sampling_params = SamplingParams(**generation_kwargs)
+
         # Evenly distribute prompts across DP ranks
         chunked_prompts = chunk_list(request.prompts, script_args.data_parallel_size)
 
@@ -476,6 +500,13 @@ def main(script_args: ScriptArguments):
         # Flatten and combine all results
         all_outputs = list(chain.from_iterable(all_outputs))  # from list of list to single list
         completion_ids = [list(output.token_ids) for outputs in all_outputs for output in outputs.outputs]
+
+
+        if "logprobs" in generation_kwargs:
+            # needed outputs
+            needed_outputs = [output for outputs in all_outputs for output in outputs.outputs]
+            return {"completion_ids": completion_ids, "prm_outputs": needed_outputs}
+
         return {"completion_ids": completion_ids}
 
     class InitCommunicatorRequest(BaseModel):
